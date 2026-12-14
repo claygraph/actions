@@ -1,0 +1,21 @@
+name: Validate Action Definitions
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-actions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify composite action YAML files parse cleanly
+        run: |
+          python3 -c "
+          import pathlib, yaml
+          for p in ('build-plugin/action.yml', 'validate-plugin/action.yml'):
+              data = yaml.safe_load(pathlib.Path(p).read_text(encoding='utf-8'))
+              assert data['runs']['using'] == 'composite', p
+              print('OK', p, data['name'])
+          "

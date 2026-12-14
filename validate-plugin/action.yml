@@ -1,0 +1,50 @@
+name: Validate Clay Graph Extension Package
+description: Verify clay-plugin.json v2 schema, native binaries, and compiled SPIR-V shaders.
+inputs:
+  plugin-dir:
+    description: Path to the built extension package directory
+    required: false
+    default: "."
+  allow-official:
+    description: Permit reserved clay.* package identifiers
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Validate manifest and built artifacts
+      shell: python
+      run: |
+        import json, os, pathlib, re
+
+        plugin_dir = pathlib.Path("${{ inputs.plugin-dir }}").resolve()
+        allow_official = "${{ inputs.allow-official }}".lower() == "true"
+        manifest_path = plugin_dir / "clay-plugin.json"
+        assert manifest_path.is_file(), f"Missing {manifest_path}"
+        m = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+        assert m.get("schemaVersion") == 2, f"Expected schemaVersion 2: {m}"
+        pkg_id = m.get("id", "")
+        assert re.fullmatch(r"[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+", pkg_id), f"Invalid id: {pkg_id}"
+        if pkg_id.startswith("clay.") and not allow_official and not m.get("overridesOfficial"):
+            raise AssertionError(f"Reserved clay.* namespace requires allow-official or overridesOfficial: {pkg_id}")
+        version = m.get("version", "")
+        assert re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?", version), f"Invalid semver: {version}"
+        assert isinstance(m.get("displayName"), str) and m["displayName"], "Missing displayName"
+        assert isinstance(m.get("license"), str) and m["license"], "Missing license"
+
+        suffix = ".dll" if os.name == "nt" else (".dylib" if os.uname().sysname == "Darwin" else ".so")
+        expected_name = pkg_id.replace(".", "_").replace("-", "_") + suffix
+        libs = list((plugin_dir / "Native").glob(f"*/{expected_name}"))
+        assert len(libs) == 1, f"Expected built native binary {expected_name}, found {libs}"
+
+        shader_sources = list((plugin_dir / "Shaders").glob("*.comp")) if (plugin_dir / "Shaders").is_dir() else []
+        if shader_sources:
+            spvs = list((plugin_dir / "Shaders" / "compiled").glob("*.spv"))
+            assert len(spvs) >= len(shader_sources), f"Missing compiled SPIR-V shaders: {spvs}"
+            for spv in spvs:
+                magic = int.from_bytes(spv.read_bytes()[:4], "little")
+                assert magic == 0x07230203, f"Invalid SPIR-V magic in {spv}: {hex(magic)}"
+
+        print(f"VALID {pkg_id}@{version} ({libs[0].relative_to(plugin_dir).as_posix()})")

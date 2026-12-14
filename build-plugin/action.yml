@@ -1,0 +1,94 @@
+name: Build Clay Graph C++20 Extension
+description: Compile a Clay Graph v2 C++20 extension and optional Vulkan SPIR-V compute shaders against claygraph/clay-sdk.
+inputs:
+  plugin-dir:
+    description: Path to the extension package directory containing clay-plugin.json and CMakeLists.txt
+    required: false
+    default: "."
+  sdk-ref:
+    description: Git ref (branch or tag) of claygraph/clay-sdk to build against
+    required: false
+    default: "main"
+  configuration:
+    description: CMake build configuration
+    required: false
+    default: "Release"
+outputs:
+  checksums-file:
+    description: Path to the generated SHA-256 checksums.json file
+    value: ${{ steps.checksums.outputs.file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Checkout claygraph/clay-sdk
+      uses: actions/checkout@v4
+      with:
+        repository: claygraph/clay-sdk
+        ref: ${{ inputs.sdk-ref }}
+        path: .clay-sdk-ci
+
+    - name: Install glslangValidator (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        if ! command -v glslangValidator >/dev/null 2>&1; then
+          sudo apt-get update && sudo apt-get install -y glslang-tools
+        fi
+
+    - name: Install glslangValidator (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        if ! command -v glslangValidator >/dev/null 2>&1; then
+          brew install glslang
+        fi
+
+    - name: Install glslangValidator (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        if (-not (Get-Command glslangValidator -ErrorAction SilentlyContinue)) {
+          $dir = "$env:RUNNER_TEMP\clay-glslang"
+          if (-not (Test-Path "$dir\bin\glslangValidator.exe")) {
+            $url = "https://github.com/KhronosGroup/glslang/releases/download/main-tot/glslang-main-windows-Release.zip"
+            Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\glslang.zip"
+            Expand-Archive -Path "$env:RUNNER_TEMP\glslang.zip" -DestinationPath $dir -Force
+          }
+          "$dir\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        }
+
+    - name: Configure and build C++20 extension
+      shell: python
+      run: |
+        import pathlib, subprocess
+        sdk_dir = pathlib.Path(".clay-sdk-ci").resolve()
+        plugin_dir = pathlib.Path("${{ inputs.plugin-dir }}").resolve()
+        build_dir = plugin_dir / ".clay-build"
+        config = "${{ inputs.configuration }}"
+        subprocess.run(
+            ["cmake", "-S", str(plugin_dir), "-B", str(build_dir),
+             f"-DCLAYGRAPH_SDK={sdk_dir}", f"-DCMAKE_BUILD_TYPE={config}"],
+            check=True,
+        )
+        subprocess.run(
+            ["cmake", "--build", str(build_dir), "--config", config],
+            check=True,
+        )
+
+    - name: Compute SHA-256 checksums
+      id: checksums
+      shell: python
+      run: |
+        import hashlib, json, os, pathlib
+        plugin_dir = pathlib.Path("${{ inputs.plugin-dir }}").resolve()
+        hashes = {}
+        for pattern in ("Native/*/*.dll", "Native/*/*.so", "Native/*/*.dylib", "Shaders/compiled/*.spv"):
+            for p in sorted(plugin_dir.glob(pattern)):
+                rel = p.relative_to(plugin_dir).as_posix()
+                hashes[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+        out = plugin_dir / "checksums.json"
+        out.write_text(json.dumps({"sha256": hashes}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write(f"file={out}\n")
+        print(f"Wrote {out} ({len(hashes)} artifacts)")
