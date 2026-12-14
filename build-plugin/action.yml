@@ -32,7 +32,7 @@ runs:
       if: runner.os == 'Linux'
       shell: bash
       run: |
-        if ! command -v glslangValidator >/dev/null 2>&1; then
+        if [ -d "${{ inputs.plugin-dir }}/Shaders" ] && ! command -v glslangValidator >/dev/null 2>&1; then
           sudo apt-get update && sudo apt-get install -y glslang-tools
         fi
 
@@ -40,7 +40,7 @@ runs:
       if: runner.os == 'macOS'
       shell: bash
       run: |
-        if ! command -v glslangValidator >/dev/null 2>&1; then
+        if [ -d "${{ inputs.plugin-dir }}/Shaders" ] && ! command -v glslangValidator >/dev/null 2>&1; then
           brew install glslang
         fi
 
@@ -48,10 +48,10 @@ runs:
       if: runner.os == 'Windows'
       shell: pwsh
       run: |
-        if (-not (Get-Command glslangValidator -ErrorAction SilentlyContinue)) {
+        if ((Test-Path "${{ inputs.plugin-dir }}\Shaders") -and -not (Get-Command glslangValidator -ErrorAction SilentlyContinue)) {
           $dir = "$env:RUNNER_TEMP\clay-glslang"
           if (-not (Test-Path "$dir\bin\glslangValidator.exe")) {
-            $url = "https://github.com/KhronosGroup/glslang/releases/download/main-tot/glslang-main-windows-Release.zip"
+            $url = "https://github.com/KhronosGroup/glslang/releases/download/main-tot/glslang-main-windows-x86_64-release.zip"
             Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\glslang.zip"
             Expand-Archive -Path "$env:RUNNER_TEMP\glslang.zip" -DestinationPath $dir -Force
           }
