@@ -1,0 +1,68 @@
+name: Validate Clay Graph Extension Package
+description: Verify clay-plugin.json (Host ABI 1.0), native binaries, compiled SPIR-V shaders, and SHA-256 checksums.
+inputs:
+  plugin-dir:
+    description: Path to the built extension package directory
+    required: false
+    default: "."
+  allow-official:
+    description: Permit reserved clay.* package identifiers
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Validate manifest, artifacts, and checksums
+      shell: python
+      run: |
+        import hashlib, json, os, pathlib, re
+
+        plugin_dir = pathlib.Path("${{ inputs.plugin-dir }}").resolve()
+        allow_official = "${{ inputs.allow-official }}".lower() == "true"
+        manifest_path = plugin_dir / "clay-plugin.json"
+        assert manifest_path.is_file(), f"Missing {manifest_path}"
+        m = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+        assert m.get("schemaVersion") == 1, f"Expected schemaVersion 1: {m}"
+        host_abi = m.get("hostAbi")
+        if isinstance(host_abi, dict):
+            assert host_abi.get("major") == 1, f"Expected Host ABI major 1: {host_abi}"
+        pkg_id = m.get("id", "")
+        assert re.fullmatch(r"[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+", pkg_id), f"Invalid id: {pkg_id}"
+        if pkg_id.startswith("clay.") and not allow_official and not m.get("overridesOfficial"):
+            raise AssertionError(f"Reserved clay.* namespace requires allow-official or overridesOfficial: {pkg_id}")
+        version = m.get("version", "")
+        assert re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?", version), f"Invalid semver: {version}"
+        assert isinstance(m.get("displayName"), str) and m["displayName"], "Missing displayName"
+        assert isinstance(m.get("license"), str) and m["license"], "Missing license"
+        for ui_field in ("displayName", "description"):
+            val = m.get(ui_field, "")
+            if isinstance(val, str) and re.search(r"\bMIT\b", val, re.IGNORECASE):
+                raise AssertionError(f"UI field '{ui_field}' must not contain license marketing wording: {val}")
+
+        suffix = ".dll" if os.name == "nt" else (".dylib" if os.uname().sysname == "Darwin" else ".so")
+        expected_name = pkg_id.replace(".", "_").replace("-", "_") + suffix
+        libs = list((plugin_dir / "Native").glob(f"*/{expected_name}"))
+        assert len(libs) == 1, f"Expected built native binary {expected_name}, found {libs}"
+
+        shader_sources = list((plugin_dir / "Shaders").glob("*.comp")) if (plugin_dir / "Shaders").is_dir() else []
+        if shader_sources:
+            spvs = list((plugin_dir / "Shaders" / "compiled").glob("*.spv"))
+            assert len(spvs) >= len(shader_sources), f"Missing compiled SPIR-V shaders: {spvs}"
+            for spv in spvs:
+                magic = int.from_bytes(spv.read_bytes()[:4], "little")
+                assert magic == 0x07230203, f"Invalid SPIR-V magic in {spv}: {hex(magic)}"
+
+        checksums_path = plugin_dir / "checksums.json"
+        if checksums_path.is_file():
+            data = json.loads(checksums_path.read_text(encoding="utf-8"))
+            sha_map = data.get("sha256", {})
+            assert isinstance(sha_map, dict) and sha_map, "checksums.json missing sha256 entries"
+            for rel, expected_hex in sha_map.items():
+                artifact = plugin_dir / rel
+                assert artifact.is_file(), f"Checksum target missing: {rel}"
+                actual_hex = hashlib.sha256(artifact.read_bytes()).hexdigest()
+                assert actual_hex == expected_hex.lower(), f"SHA-256 mismatch for {rel}"
+
+        print(f"VALID {pkg_id}@{version} ({libs[0].relative_to(plugin_dir).as_posix()})")
